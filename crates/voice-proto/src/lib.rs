@@ -7,7 +7,12 @@
 //! The protocol is deliberately simple (text, PCM, small control structs): never share
 //! memory or internal data structures with `pando-tts` (GPL-3, ADR 0007).
 //! The first message in each direction is a `Hello` carrying [`PROTOCOL_VERSION`]; peers
-//! with a different version must refuse to continue.
+//! outside [`MIN_PROTOCOL_VERSION`]`..=`[`PROTOCOL_VERSION`] are refused, and the worker answers
+//! with the version the session will use ([`negotiate`]).
+//!
+//! Compatibility rule: postcard numbers variants by position, so new messages go **at the end** of
+//! the enums, existing messages never change shape, and a message newer than the negotiated
+//! version must not be sent (the peer cannot decode it and would end the session).
 //!
 //! Audio is **16 kHz mono f32** towards STT; TTS answers with PCM chunks that carry their
 //! own sample rate.
@@ -16,8 +21,16 @@ use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize};
 
-/// Wire version; bump on any incompatible change to the message enums.
-pub const PROTOCOL_VERSION: u16 = 2;
+/// Newest wire version this build speaks; bump on any change to the message enums.
+///
+/// - 3: speaker embeddings (`LoadSpeaker`, `Embed`, `SpeakerReady`, `Embedding`).
+pub const PROTOCOL_VERSION: u16 = 3;
+
+/// Oldest wire version still accepted from a peer.
+pub const MIN_PROTOCOL_VERSION: u16 = 2;
+
+/// First version with the speaker-embedding messages.
+pub const SPEAKER_VERSION: u16 = 3;
 
 /// Largest accepted frame payload (a 30 s 16 kHz f32 clip is 1.9 MB).
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -104,6 +117,17 @@ pub enum ToWorker {
     Audio {
         pcm: Vec<f32>,
     },
+    /// STT, v3: load the speaker-embedding model (ONNX file); answered with `SpeakerReady`.
+    /// Independent of `LoadStt`.
+    LoadSpeaker {
+        model_path: String,
+    },
+    /// STT, v3: speaker embedding of `pcm` (16 kHz mono f32, 0.5 s or more; only the first 10 s
+    /// count); answered with `Embedding`. The worker stores nothing.
+    Embed {
+        id: RequestId,
+        pcm: Vec<f32>,
+    },
 }
 
 /// A recognised word with timing.
@@ -177,6 +201,16 @@ pub enum FromWorker {
     Utterance {
         text: String,
         lang: String,
+    },
+    /// v3: speaker model loaded; `Embedding` vectors will have `dim` values.
+    SpeakerReady {
+        dim: u32,
+    },
+    /// v3: L2-normalised speaker vector, so the dot product of two of them is their cosine.
+    /// Only vectors from the same model are comparable.
+    Embedding {
+        id: RequestId,
+        vector: Vec<f32>,
     },
 }
 
@@ -281,14 +315,22 @@ impl FrameDecoder {
     }
 }
 
-/// Check the peer's `Hello` version against ours.
+/// Version a session with this peer uses, or why there can be none. A worker answers `Hello`
+/// with it, so an older client sees the version it asked for.
+pub fn negotiate(peer: u16) -> Result<u16, (ErrorCode, String)> {
+    check_version(peer).map(|()| peer.min(PROTOCOL_VERSION))
+}
+
+/// Check that this build can talk to a peer that announced `peer` in its `Hello`.
 pub fn check_version(peer: u16) -> Result<(), (ErrorCode, String)> {
-    if peer == PROTOCOL_VERSION {
+    if (MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&peer) {
         Ok(())
     } else {
         Err((
             ErrorCode::VersionMismatch,
-            format!("peer speaks protocol v{peer}, this build speaks v{PROTOCOL_VERSION}"),
+            format!(
+                "peer speaks protocol v{peer}, this build speaks v{MIN_PROTOCOL_VERSION} to v{PROTOCOL_VERSION}"
+            ),
         ))
     }
 }
@@ -343,6 +385,13 @@ mod tests {
             ToWorker::Audio {
                 pcm: vec![0.0; 512],
             },
+            ToWorker::LoadSpeaker {
+                model_path: "/m/campplus.onnx".into(),
+            },
+            ToWorker::Embed {
+                id: 10,
+                pcm: vec![0.25; 32],
+            },
         ]
     }
 
@@ -391,6 +440,11 @@ mod tests {
                 role: Role::Tts,
                 loaded: true,
                 rss_bytes: Some(1 << 20),
+            },
+            FromWorker::SpeakerReady { dim: 192 },
+            FromWorker::Embedding {
+                id: 10,
+                vector: vec![0.6, -0.8],
             },
         ]
     }
@@ -473,10 +527,48 @@ mod tests {
 
     #[test]
     fn version_check() {
+        assert_eq!(negotiate(PROTOCOL_VERSION), Ok(PROTOCOL_VERSION));
+        assert_eq!(negotiate(2), Ok(2));
+        assert!(negotiate(MIN_PROTOCOL_VERSION - 1).is_err());
+        assert!(negotiate(PROTOCOL_VERSION + 1).is_err());
         assert!(check_version(PROTOCOL_VERSION).is_ok());
         assert_eq!(
             check_version(99).err().map(|e| e.0),
             Some(ErrorCode::VersionMismatch)
+        );
+    }
+
+    /// The first payload byte is the variant number: v2 peers rely on these values.
+    #[test]
+    fn v2_messages_keep_their_wire_numbers() {
+        let tag = |f: Vec<u8>| f[4];
+        let to = |m: &ToWorker| tag(encode_frame(m).expect("encode"));
+        let from = |m: &FromWorker| tag(encode_frame(m).expect("encode"));
+        assert_eq!(to(&ToWorker::Hello { version: 2 }), 0);
+        assert_eq!(to(&ToWorker::Shutdown), 9);
+        assert_eq!(to(&ToWorker::Audio { pcm: vec![] }), 11);
+        assert_eq!(
+            to(&ToWorker::LoadSpeaker {
+                model_path: String::new()
+            }),
+            12
+        );
+        assert_eq!(to(&ToWorker::Embed { id: 1, pcm: vec![] }), 13);
+        assert_eq!(from(&FromWorker::Ready), 1);
+        assert_eq!(
+            from(&FromWorker::Utterance {
+                text: String::new(),
+                lang: String::new()
+            }),
+            11
+        );
+        assert_eq!(from(&FromWorker::SpeakerReady { dim: 1 }), 12);
+        assert_eq!(
+            from(&FromWorker::Embedding {
+                id: 1,
+                vector: vec![]
+            }),
+            13
         );
     }
 

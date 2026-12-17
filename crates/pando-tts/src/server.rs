@@ -10,8 +10,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
 use voice_proto::{
-    ErrorCode, FromWorker, PROTOCOL_VERSION, ProtoError, Role, ToWorker, check_version, read_msg,
-    write_msg,
+    ErrorCode, FromWorker, ProtoError, Role, ToWorker, negotiate, read_msg, write_msg,
 };
 
 use crate::engine::{Tts, TtsError, synthesize_stream};
@@ -131,11 +130,11 @@ pub fn serve<R: Read>(
     let result = (|| {
         while let Some(msg) = read_msg::<_, ToWorker>(r)? {
             match msg {
-                ToWorker::Hello { version } => match check_version(version) {
-                    Ok(()) => send(
+                ToWorker::Hello { version } => match negotiate(version) {
+                    Ok(version) => send(
                         &out,
                         &FromWorker::Hello {
-                            version: PROTOCOL_VERSION,
+                            version,
                             role: Role::Tts,
                         },
                     ),
@@ -182,7 +181,9 @@ pub fn serve<R: Read>(
                 | ToWorker::StreamChunk { .. }
                 | ToWorker::StreamStop { .. }
                 | ToWorker::HandsFree { .. }
-                | ToWorker::Audio { .. } => send(
+                | ToWorker::Audio { .. }
+                | ToWorker::LoadSpeaker { .. }
+                | ToWorker::Embed { .. } => send(
                     &out,
                     &err(None, ErrorCode::BadRequest, "this is the TTS worker".into()),
                 ),
@@ -201,6 +202,7 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     use std::sync::atomic::AtomicBool;
+    use voice_proto::PROTOCOL_VERSION;
 
     struct Fake {
         delay_ms: u64,

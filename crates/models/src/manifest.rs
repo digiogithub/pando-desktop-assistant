@@ -11,7 +11,7 @@ pub const EMBEDDED: &str = include_str!("../models.toml");
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ModelEntry {
     pub id: String,
-    /// `stt`, `tts`, `vad`, `wake`.
+    /// `stt`, `tts`, `vad`, `wake`, `speaker`.
     pub kind: String,
     pub title: String,
     pub url: String,
@@ -130,6 +130,7 @@ mod tests {
                 .expect("p")
                 .needs_attribution()
         );
+        assert!(!m.get("campplus-sv-zh-en").expect("speaker").bundled);
         assert!(m.get("nope").is_err());
     }
 

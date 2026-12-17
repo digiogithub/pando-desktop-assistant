@@ -73,3 +73,15 @@ size = 487170055
 license = "CC-BY-4.0"
 attribution = "NVIDIA Parakeet-TDT-0.6B-v3 (CC-BY-4.0), ONNX export by k2-fsa/sherpa-onnx"
 required_files = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
+
+# Speaker embeddings for `pando-stt` (ADR 0010); used by clients that check who is speaking.
+[[model]]
+id = "campplus-sv-zh-en"
+kind = "speaker"
+title = "CAM++ speaker embedding (3D-Speaker)"
+url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+file = "campplus_sv_zh_en_16k.onnx"
+sha256 = "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b"
+size = 28281165
+license = "Apache-2.0"
+attribution = "CAM++ by 3D-Speaker (Alibaba), ONNX export by k2-fsa/sherpa-onnx"

@@ -45,7 +45,8 @@ impl ModelProvisioner for StoreProvisioner {
             .manifest()
             .models
             .iter()
-            .filter(|m| !m.bundled)
+            // The app does not check who is speaking; that model is for other clients (ADR 0010).
+            .filter(|m| !m.bundled && m.kind != "speaker")
             .map(|m| ModelNeed {
                 id: m.id.clone(),
                 label: m.title.clone(),
@@ -122,6 +123,16 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 size = 10
 license = "MIT"
 bundled = true
+
+[[model]]
+id = "who-speaks"
+kind = "speaker"
+title = "Not for the app"
+url = "https://example.invalid/c"
+file = "c.bin"
+sha256 = "2222222222222222222222222222222222222222222222222222222222222222"
+size = 30
+license = "Apache-2.0"
 
 [[model]]
 id = "voice"

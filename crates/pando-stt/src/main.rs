@@ -4,7 +4,7 @@
 use std::io::{BufReader, BufWriter};
 
 use pando_stt::stt::Stt;
-use pando_stt::{SttError, Whistle, server};
+use pando_stt::{OnnxSpeaker, SpeakerEmbedder, SttError, Whistle, server};
 
 fn main() {
     if std::env::args().any(|a| a == "--version") {
@@ -27,7 +27,10 @@ fn main() {
         }
         Ok(Box::new(Whistle::load_file(p)?))
     };
-    if let Err(e) = server::serve(&mut r, &mut w, &mut load) {
+    let mut load_speaker = |p: &std::path::Path| -> Result<Box<dyn SpeakerEmbedder>, SttError> {
+        Ok(Box::new(OnnxSpeaker::load_file(p)?))
+    };
+    if let Err(e) = server::serve(&mut r, &mut w, &mut load, &mut load_speaker) {
         eprintln!("pando-stt: protocol error: {e}");
         std::process::exit(1);
     }

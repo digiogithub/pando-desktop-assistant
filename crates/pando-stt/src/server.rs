@@ -5,18 +5,21 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use voice_proto::{
-    ErrorCode, FromWorker, PROTOCOL_VERSION, ProtoError, Role, ToWorker, check_version, read_msg,
-    write_msg,
+    ErrorCode, FromWorker, ProtoError, Role, ToWorker, negotiate, read_msg, write_msg,
 };
 
 use crate::handsfree::{HandsFree, HfEvent};
 use crate::live::LiveStream;
+use crate::speaker::SpeakerEmbedder;
 use crate::stt::{Stt, SttError, SttOpts};
 use crate::vad::{EnergySegmenter, SpeechSegmenter};
 use crate::wake::{SttWakeVerifier, WakeConfig};
 
 /// Builds an engine from a model path.
 pub type Loader<'a> = dyn FnMut(&Path) -> Result<Box<dyn Stt>, SttError> + 'a;
+
+/// Builds a speaker embedder from a model path.
+pub type SpeakerLoader<'a> = dyn FnMut(&Path) -> Result<Box<dyn SpeakerEmbedder>, SttError> + 'a;
 
 fn code_for(e: &SttError) -> ErrorCode {
     match e {
@@ -47,8 +50,10 @@ pub fn serve<R: Read, W: Write>(
     r: &mut R,
     w: &mut W,
     load: &mut Loader<'_>,
+    load_speaker: &mut SpeakerLoader<'_>,
 ) -> Result<(), ProtoError> {
     let mut engine: Option<Box<dyn Stt>> = None;
+    let mut speaker: Option<Box<dyn SpeakerEmbedder>> = None;
     let mut hands_free: Option<HandsFree> = None;
     // Push-to-talk audio is decoded phrase by phrase (see `live`).
     let mut live = LiveStream::default();
@@ -99,9 +104,9 @@ pub fn serve<R: Read, W: Write>(
             other => other,
         };
         let reply = match msg {
-            ToWorker::Hello { version } => match check_version(version) {
-                Ok(()) => Some(FromWorker::Hello {
-                    version: PROTOCOL_VERSION,
+            ToWorker::Hello { version } => match negotiate(version) {
+                Ok(version) => Some(FromWorker::Hello {
+                    version,
                     role: Role::Stt,
                 }),
                 Err((code, message)) => {
@@ -126,6 +131,28 @@ pub fn serve<R: Read, W: Write>(
                     Err(e) => Some(err_msg(None, &e)),
                 }
             }
+            ToWorker::LoadSpeaker { model_path } => {
+                speaker = None; // a failed load must not leave the previous model answering
+                Some(match load_speaker(Path::new(&model_path)) {
+                    Ok(s) => {
+                        let dim = s.dim() as u32;
+                        speaker = Some(s);
+                        FromWorker::SpeakerReady { dim }
+                    }
+                    Err(e) => err_msg(None, &e),
+                })
+            }
+            ToWorker::Embed { id, pcm } => Some(match speaker.as_mut() {
+                None => FromWorker::Error {
+                    id: Some(id),
+                    code: ErrorCode::NotLoaded,
+                    message: "no speaker model loaded".into(),
+                },
+                Some(s) => match s.embed(&pcm) {
+                    Ok(vector) => FromWorker::Embedding { id, vector },
+                    Err(e) => err_msg(Some(id), &e),
+                },
+            }),
             ToWorker::Transcribe {
                 id,
                 pcm,
@@ -229,6 +256,7 @@ mod tests {
     use super::*;
     use crate::stt::Transcript;
     use std::io::Cursor;
+    use voice_proto::PROTOCOL_VERSION;
 
     #[derive(Debug)]
     struct Fake;
@@ -243,6 +271,69 @@ mod tests {
                 ..Default::default()
             })
         }
+    }
+
+    #[derive(Debug)]
+    struct FakeSpeaker;
+    impl SpeakerEmbedder for FakeSpeaker {
+        fn dim(&self) -> usize {
+            2
+        }
+        fn embed(&mut self, pcm: &[f32]) -> Result<Vec<f32>, SttError> {
+            if pcm.is_empty() {
+                return Err(SttError::Invalid("too short".into()));
+            }
+            Ok(vec![0.6, 0.8])
+        }
+    }
+
+    #[test]
+    fn speaker_embedding_works_without_a_speech_model() {
+        let load = |p: &str| ToWorker::LoadSpeaker {
+            model_path: p.into(),
+        };
+        let embed = |id, n| ToWorker::Embed {
+            id,
+            pcm: vec![0.1; n],
+        };
+        let code = |m: &FromWorker| match m {
+            FromWorker::Error { id, code, .. } => Some((*id, *code)),
+            _ => None,
+        };
+        let out = run(&[
+            embed(1, 4),
+            load("m"),
+            embed(2, 4),
+            embed(3, 0),
+            load("bad"),
+            embed(4, 4),
+        ]);
+        assert_eq!(out.len(), 6);
+        assert_eq!(code(&out[0]), Some((Some(1), ErrorCode::NotLoaded)));
+        assert_eq!(out[1], FromWorker::SpeakerReady { dim: 2 });
+        assert_eq!(
+            out[2],
+            FromWorker::Embedding {
+                id: 2,
+                vector: vec![0.6, 0.8]
+            }
+        );
+        assert_eq!(code(&out[3]), Some((Some(3), ErrorCode::BadRequest)));
+        assert_eq!(code(&out[4]), Some((None, ErrorCode::ModelLoad)));
+        // The previous model is gone after a failed load.
+        assert_eq!(code(&out[5]), Some((Some(4), ErrorCode::NotLoaded)));
+    }
+
+    #[test]
+    fn a_v2_client_is_answered_with_v2() {
+        let out = run(&[ToWorker::Hello { version: 2 }]);
+        assert_eq!(
+            out,
+            [FromWorker::Hello {
+                version: 2,
+                role: Role::Stt
+            }]
+        );
     }
 
     #[test]
@@ -288,7 +379,19 @@ mod tests {
         }
         let mut out = Vec::new();
         let mut load = |_: &Path| -> Result<Box<dyn Stt>, SttError> { Ok(Box::new(Fake)) };
-        serve(&mut Cursor::new(input), &mut out, &mut load).expect("serve");
+        let mut load_speaker = |p: &Path| -> Result<Box<dyn SpeakerEmbedder>, SttError> {
+            if p == Path::new("bad") {
+                return Err(SttError::Load("bad".into()));
+            }
+            Ok(Box::new(FakeSpeaker))
+        };
+        serve(
+            &mut Cursor::new(input),
+            &mut out,
+            &mut load,
+            &mut load_speaker,
+        )
+        .expect("serve");
         let mut cur = Cursor::new(out);
         let mut v = Vec::new();
         while let Some(m) = read_msg::<_, FromWorker>(&mut cur).expect("read") {
