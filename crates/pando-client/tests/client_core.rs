@@ -165,3 +165,38 @@ fn rejects_bad_base_url() {
         Err(Error::Config(_))
     ));
 }
+
+#[tokio::test]
+async fn auto_approve_sends_and_reports_explicit_approval() {
+    use axum::Json;
+    use pando_client::chat::AutoApprove;
+    use serde_json::{Value, json};
+    // `new` echoes the request; `old` is a server that does not know the field.
+    let app = Router::new()
+        .route(
+            "/api/v1/sessions/new/auto-approve",
+            post(|Json(v): Json<Value>| async move { Json(v) }),
+        )
+        .route(
+            "/api/v1/sessions/old/auto-approve",
+            post(|Json(v): Json<Value>| async move { Json(json!({ "enabled": v["enabled"] })) }),
+        );
+    let base = serve(app).await;
+    let c = PandoClient::new(PandoConfig::new(base)).unwrap_or_else(|e| panic!("{e}"));
+    for (id, ask, want) in [
+        ("new", Some(true), Some(true)),
+        ("new", Some(false), Some(false)),
+        ("new", None, None),
+        ("old", Some(true), None),
+    ] {
+        let got = c
+            .set_auto_approve_with(id, true, ask)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let want = AutoApprove {
+            enabled: true,
+            explicit_approval: want,
+        };
+        assert_eq!(got, want, "{id} {ask:?}");
+    }
+}

@@ -795,6 +795,18 @@ fn sess(id: &str, tail: &str) -> String {
     format!("/api/v1/sessions/{id}{tail}")
 }
 
+/// Auto-approve state of a session, as the server reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoApprove {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Whether dangerous commands still need an explicit decision. `None`: the server does not
+    /// report it, so assume they are **not** protected.
+    #[serde(default)]
+    pub explicit_approval: Option<bool>,
+}
+
 impl PandoClient {
     /// `GET /sessions?limit=&offset=`.
     pub async fn list_sessions(&self, limit: u32, offset: u32) -> Result<SessionList> {
@@ -881,6 +893,23 @@ impl PandoClient {
             )
             .await?;
         Ok(v.get("enabled").and_then(Value::as_bool).unwrap_or(false))
+    }
+
+    /// `POST /sessions/{id}/auto-approve`, optionally asking the server to keep requiring an
+    /// explicit decision for dangerous commands while auto-approve is on (`None` leaves that
+    /// setting unchanged). Check
+    /// [`AutoApprove::explicit_approval`] in the answer: older servers ignore the request.
+    pub async fn set_auto_approve_with(
+        &self,
+        id: &str,
+        enabled: bool,
+        explicit_approval: Option<bool>,
+    ) -> Result<AutoApprove> {
+        let mut body = serde_json::json!({ "enabled": enabled });
+        if let Some(v) = explicit_approval {
+            body["explicitApproval"] = v.into();
+        }
+        self.post_json(&sess(id, "/auto-approve"), &body).await
     }
 
     /// `GET /sessions/{id}/model`.
