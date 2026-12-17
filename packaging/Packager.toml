@@ -2,7 +2,7 @@
 # cargo-packager resolves every path below relative to THIS file (packaging/).
 name = "pando-assistant"
 product-name = "Pando Assistant"
-version = "0.1.0"
+version = "0.2.0"
 identifier = "dev.pando.assistant"
 description = "Voice-first desktop assistant for Pando"
 long-description = """

@@ -50,6 +50,8 @@ The app and pando-stt contain no espeak-ng code (checked at release time with
 - Other voices that can be downloaded later may require attribution (CC-BY-3.0, CC-BY-SA-4.0);
   the About screen shows the licence of every installed voice.
 - Parakeet-TDT-0.6b-v3 (NVIDIA, optional download): CC-BY-4.0.
+- CAM++ speaker embedding (3D-Speaker, Alibaba; optional download, ONNX export by k2-fsa/sherpa-onnx):
+  Apache-2.0.
 
 4. Fonts (embedded in the app, unmodified), SIL Open Font License 1.1
 ---------------------------------------------------------------------
